@@ -1,0 +1,162 @@
+<!doctype html>
+<html lang="en-AU">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Free Speech-to-Text PWA</title>
+  <link rel="manifest" href="/manifest.json">
+  <meta name="theme-color" content="#111111">
+  <style>
+    body { font-family: system-ui, -apple-system, Segoe UI, Roboto, Arial, sans-serif; padding: 16px; max-width: 980px; margin: 0 auto; }
+    h1 { font-size: 22px; margin: 0 0 12px; }
+    .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    button { padding: 10px 14px; border: 1px solid #ccc; border-radius: 10px; background: #fff; cursor: pointer; }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    input[type="text"] { flex: 1; min-width: 260px; padding: 10px 12px; border: 1px solid #ccc; border-radius: 10px; }
+    textarea { width: 100%; height: 340px; margin-top: 12px; font-size: 16px; line-height: 1.35; padding: 12px; border-radius: 12px; border: 1px solid #ccc; }
+    .status { margin-top: 10px; opacity: 0.85; }
+    .hint { margin-top: 10px; font-size: 14px; opacity: 0.85; }
+    .card { border: 1px solid #e5e5e5; border-radius: 16px; padding: 12px; margin-top: 12px; }
+    a { color: inherit; }
+  </style>
+</head>
+<body>
+  <h1>Free Speech-to-Text (No billing) — PWA</h1>
+
+  <div class="card">
+    <div class="row">
+      <button id="startBtn">Start mic</button>
+      <button id="stopBtn" disabled>Stop</button>
+      <button id="clearBtn" title="Clear transcript">Clear</button>
+      <button id="copyBtn" title="Copy transcript to clipboard">Copy</button>
+      <button id="downloadTxtBtn" title="Download transcript as .txt">Download .txt</button>
+    </div>
+    <div class="status" id="status">Idle.</div>
+    <textarea id="transcript" placeholder="Transcript appears here (editable). You can type and edit freely."></textarea>
+    <div class="hint">
+      Note: Browser speech-to-text can only transcribe what your device microphone hears. It cannot directly “read” audio from a URL in the background.
+      If you paste an audio/video URL below, you can try playing it and letting the mic pick it up (works best in a quiet room).
+      DRM sites (e.g., many streaming platforms) may not allow direct playback in this page.
+    </div>
+  </div>
+
+  <div class="card">
+    <h2 style="font-size:16px;margin:0 0 10px;">Optional: Play an audio/video URL</h2>
+    <div class="row">
+      <input id="urlInput" type="text" placeholder="Paste a direct mp3/mp4/wav link (if it allows playback)" />
+      <button id="loadUrlBtn">Load</button>
+    </div>
+    <div class="hint" id="urlHint"></div>
+    <audio id="audio" controls style="width:100%; margin-top:10px; display:none;"></audio>
+  </div>
+
+  <div class="card">
+    <h2 style="font-size:16px;margin:0 0 10px;">Install on phone</h2>
+    <div class="hint">
+      On Android Chrome: menu (⋮) → <b>Add to Home screen</b>. Then it opens like an app.
+      <br/>Hosting: works great on GitHub Pages (free). GitHub Pages is usually public; if you need true private hosting, use a private server or a password-protected host.
+    </div>
+  </div>
+
+<script>
+  // PWA service worker
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/service-worker.js").catch(() => {});
+  }
+
+  const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  const statusEl = document.getElementById("status");
+  const transcriptEl = document.getElementById("transcript");
+  const startBtn = document.getElementById("startBtn");
+  const stopBtn = document.getElementById("stopBtn");
+  const clearBtn = document.getElementById("clearBtn");
+  const copyBtn = document.getElementById("copyBtn");
+  const downloadTxtBtn = document.getElementById("downloadTxtBtn");
+
+  const urlInput = document.getElementById("urlInput");
+  const loadUrlBtn = document.getElementById("loadUrlBtn");
+  const audio = document.getElementById("audio");
+  const urlHint = document.getElementById("urlHint");
+
+  function setStatus(msg) { statusEl.textContent = msg; }
+
+  function downloadText(filename, text) {
+    const blob = new Blob([text], {type: "text/plain;charset=utf-8"});
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      URL.revokeObjectURL(a.href);
+      a.remove();
+    }, 0);
+  }
+
+  clearBtn.onclick = () => { transcriptEl.value = ""; };
+  copyBtn.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(transcriptEl.value);
+      setStatus("Copied to clipboard.");
+      setTimeout(() => setStatus("Idle."), 1200);
+    } catch (e) {
+      setStatus("Copy failed (browser blocked clipboard).");
+    }
+  };
+  downloadTxtBtn.onclick = () => downloadText("transcript.txt", transcriptEl.value);
+
+  // URL player (best-effort)
+  loadUrlBtn.onclick = () => {
+    const url = (urlInput.value || "").trim();
+    if (!url) { urlHint.textContent = "Paste a URL first."; return; }
+    audio.style.display = "block";
+    audio.src = url;
+    audio.load();
+    urlHint.textContent = "Loaded. Press play. Then press “Start mic” so the mic can pick up the audio.";
+  };
+
+  if (!SpeechRecognition) {
+    setStatus("Speech Recognition not supported here. Use Chrome on Android/desktop.");
+    startBtn.disabled = true;
+  } else {
+    const rec = new SpeechRecognition();
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.lang = "en-AU";
+
+    let finalText = "";
+
+    rec.onstart = () => setStatus("Listening… (mic on)");
+    rec.onerror = (e) => setStatus("Error: " + (e.error || "unknown"));
+    rec.onend = () => setStatus("Stopped.");
+
+    rec.onresult = (event) => {
+      let interim = "";
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const txt = event.results[i][0].transcript;
+        if (event.results[i].isFinal) finalText += txt + " ";
+        else interim += txt;
+      }
+      transcriptEl.value = finalText + interim;
+    };
+
+    startBtn.onclick = () => {
+      finalText = transcriptEl.value.trim() ? (transcriptEl.value.trim() + " ") : "";
+      try {
+        rec.start();
+        startBtn.disabled = true;
+        stopBtn.disabled = false;
+      } catch (e) {
+        setStatus("Could not start mic. Try again.");
+      }
+    };
+
+    stopBtn.onclick = () => {
+      rec.stop();
+      startBtn.disabled = false;
+      stopBtn.disabled = true;
+    };
+  }
+</script>
+</body>
+</html>
